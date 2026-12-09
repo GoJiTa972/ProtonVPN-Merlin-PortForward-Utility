@@ -1,6 +1,13 @@
-# Asuswrt-Merlin ProtonVPN Port Forwarding Auto-Deploy (v3.0.1)
+# Asuswrt-Merlin ProtonVPN Port Forwarding Auto-Deploy (v3.1.0)
 
 An automated deployment architecture for Asuswrt-Merlin routers. This script dynamically retrieves assigned port forwarding numbers from ProtonVPN's NAT-PMP servers and seamlessly injects them into local P2P instances (like BiglyBT) via RPC.
+
+**New in v3.1.0 (Security Hardening, Optional TLS CA Pinning & Unit Tests):**
+* **Strict Input & Firewall Validation:** Strictly validates NAT-PMP ports (`1024–65535`), `INSTANCE_ID` / `INSTANCES`, IPv4 addresses, `RPC_PORT`, `RPC_SCHEME`, `X-Transmission-Session-Id`, and numeric/boolean limits; quotes all `iptables` arguments; and requires both HTTP `200` and JSON `"result": "success"` before mutating firewall rules or saving port state.
+* **Hidden RPC Credentials & Safer Temp Files:** Pipes `curl` credentials over stdin (`curl -K -`) instead of passing `-u` on the command line (keeping secrets out of `ps`/process logs), enforces `chmod 600` on `.biglybt_config`, and stores RPC responses in PID-scoped `/var/run/proton_pf_resp_<id>_<pid>.json` files with `umask 077` and `trap` cleanup.
+* **Optional TLS CA Certificate Pinning:** Added `PF_<id>_RPC_CACERT` (router) and `BiglyBTCaCert` (Windows) for verified HTTPS against your local RPC endpoint. When left empty, self-signed HTTPS fallback remains enabled for 100% backwards compatibility; when explicitly configured, missing/invalid cert paths fail closed instead of downgrading.
+* **Safer Legacy v2.3.0 Migration:** Preserves legacy `http://` schemes and safely single-quote escapes special characters (`$`, `"`, `` ` ``, `\`, `'`) in migrated RPC credentials.
+* **Zero-Dependency Local Unit Tests:** Added `tests/test_port_forward.py` (Python stdlib `unittest`) covering POSIX `sh -n`, heredoc parity, NAT-PMP/injection guards, `curl -K -` special-char auth, CA fail-closed checks, legacy migration, and Windows PowerShell 5.1 AST + handshake validation.
 
 **New in v3.0.0 (Multi-Tenant Architecture & Persistent Daemon):**
 * **Persistent NAT-PMP Daemon:** Completely eliminates the Windows socket exhaustion bug! The architecture abandons 5-minute cron jobs in favor of a resilient 45-second background daemon that aggressively renews ProtonVPN's strict 60-second lease, ensuring the port never drops and connections safely garbage-collect.
@@ -40,7 +47,7 @@ An automated deployment architecture for Asuswrt-Merlin routers. This script dyn
 Copy the example configuration file to your router and add your specific credentials. You can also configure your optional Session Limits here to protect your network stack.
 
 ```bash
-cp .biglybt_config.example /jffs/scripts/.biglybt_config
+cp .biglybt_config_example /jffs/scripts/.biglybt_config
 nano /jffs/scripts/.biglybt_config
 ```
 
@@ -50,7 +57,7 @@ Secure the file so your credentials aren't exposed:
 chmod 600 /jffs/scripts/.biglybt_config
 ```
 
-**Note:** Ensure you define the `INSTANCE_IDS` array and correctly map `PF_X_WG_CLIENT_ID` for each instance in your config file so the deployment script knows which interfaces to hook into!
+**Note:** Ensure you define `INSTANCES` and correctly map `PF_X_WG_CLIENT_ID` for each instance in your config file so the deployment script knows which interfaces to hook into! For verified HTTPS against your local RPC server, you can also set the optional `PF_X_RPC_CACERT` path to your CA/self-signed certificate PEM file (leave empty to allow self-signed HTTPS).
 
 ### 2. Deploy
 Transfer the main script to your router via SCP:
@@ -73,7 +80,15 @@ Toggle your WireGuard client off and on in the Asus GUI. Check your system logs 
 grep "PortForward" /tmp/syslog.log
 ```
 
-Look for: `PortForward: BiglyBT API (HTTP: 200) limits applied | Firewall routed port XXXXX to 192.168.1.XXX.`
+Look for: `PortForward: [Instance 1] Transmission RPC API (HTTP: 200) limits applied | Firewall routed port XXXXX to 192.168.1.XXX. Result: success`
+
+## Local Testing
+
+You can verify POSIX `sh` syntax, heredoc parity, input validation, `curl -K -` RPC auth, legacy migration, and Windows PowerShell parsing locally before deploying to your router (requires Python 3, zero external packages):
+
+```bash
+python -m unittest discover -s tests -v
+```
 
 ## The "Hybrid" Workflow (Desktop vs. Router)
 This utility perfectly supports users who switch between the native desktop ProtonVPN app and the Asus router VPN:
@@ -94,7 +109,7 @@ If you ever need to revert to your previous setup, simply check the `/jffs/scrip
 Xavier Chamoiseau
 
 ## Assisted by
-Assisted by Gemini 3.1 Pro
+Assisted by Gemini 3.1 Pro & Google Antigravity (Gemini)
 
 ## License
 MIT License

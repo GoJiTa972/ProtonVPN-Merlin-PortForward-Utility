@@ -109,7 +109,7 @@ If you ever need to revert to your previous setup, simply check the `/jffs/scrip
 Xavier Chamoiseau
 
 ## Assisted by
-Assisted by Gemini 3.1 Pro & Google Antigravity (Gemini)
+Assisted by Gemini 3.1 Pro & Gemini 4 Neon (Google Antigravity)
 
 ## License
 MIT License

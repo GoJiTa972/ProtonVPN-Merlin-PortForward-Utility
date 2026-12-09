@@ -20,3 +20,7 @@ Thumbs.db
 .biglybt_config
 .windows_config.psd1
 debuglog.txt
+
+# Python test bytecode
+__pycache__/
+*.py[cod]

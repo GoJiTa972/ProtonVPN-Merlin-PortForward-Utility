@@ -30,6 +30,8 @@ PF_1_RPC_PASS="your_password"
 PF_1_PC_IP="192.168.1.100"
 PF_1_RPC_PORT="9091"
 PF_1_RPC_SCHEME="https"
+# Optional: Path to a pinned self-signed CA/cert PEM on the router to verify HTTPS instead of curl -k
+PF_1_RPC_CACERT=""
 
 # --- Router Mode Session Limits ---
 # These limits are applied to prevent the Asus router and Windows TCP stack 
@@ -52,6 +54,7 @@ PF_2_RPC_PASS="your_password_2"
 PF_2_PC_IP="192.168.1.105"
 PF_2_RPC_PORT="9091"
 PF_2_RPC_SCHEME="https"
+PF_2_RPC_CACERT=""
 PF_2_LIMIT_GLOBAL="200"
 PF_2_LIMIT_PER_TORRENT="50"
 PF_2_LIMIT_UP_KBPS="2000"

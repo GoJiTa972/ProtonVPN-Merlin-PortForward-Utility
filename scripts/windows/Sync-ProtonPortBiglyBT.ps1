@@ -2,14 +2,20 @@
 .SYNOPSIS
     Syncs the active ProtonVPN Port Forwarding port to BiglyBT via RPC.
 .DESCRIPTION
-    This script natively queries the ProtonVPN Gateway via NAT-PMP to retrieve 
+    This script natively queries the ProtonVPN Gateway via NAT-PMP to retrieve
     the active forwarded port, bypassing the need to scrape Windows notifications.
     It then pushes the port to BiglyBT using its Web Remote (Transmission RPC) API.
 .NOTES
-    Author: Xavier Chamoiseau / Assisted by Gemini
+    Author: GoJiTa972
 #>
 
 $ErrorActionPreference = "Stop"
+
+function ConvertTo-CurlConfigEscaped {
+    param([string]$Value)
+    if ($null -eq $Value) { return "" }
+    return (($Value -replace '[\r\n]', '') -replace '\\', '\\' -replace '"', '\"')
+}
 
 # 1. Load Configuration
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
@@ -84,7 +90,12 @@ try {
         # Network byte order (Big-Endian) parsing
         $ResultCode = ($Response[2] * 256) + $Response[3]
         if ($ResultCode -eq 0) {
-            $MappedPort = ($Response[10] * 256) + $Response[11]
+            $CandidatePort = ($Response[10] * 256) + $Response[11]
+            if ($CandidatePort -lt 1024 -or $CandidatePort -gt 65535) {
+                Write-Host "[-] Rejected out-of-range NAT-PMP port: $CandidatePort (expected 1024-65535)." -ForegroundColor Red
+                exit 1
+            }
+            $MappedPort = $CandidatePort
             Write-Host "[+] Successfully retrieved port: $MappedPort" -ForegroundColor Green
         } else {
             Write-Host "[-] NAT-PMP returned error code: $ResultCode" -ForegroundColor Red
@@ -103,20 +114,51 @@ try {
 # 4. Push the Port to Transmission RPC
 if ($MappedPort) {
     Write-Host "[*] Pushing port $MappedPort to Transmission RPC client..."
-    
-    $RpcScheme = if ($Config.BiglyBTScheme) { $Config.BiglyBTScheme } else { "https" }
-    $RpcUrl = "${RpcScheme}://$($Config.BiglyBTIp):$($Config.BiglyBTPort)/transmission/rpc"
-    $AuthString = "$($Config.BiglyBTUser):$($Config.BiglyBTPass)"
+
+    $RpcScheme = if ($Config.BiglyBTScheme) { "$($Config.BiglyBTScheme)".Trim().ToLower() } else { "https" }
+    if ($RpcScheme -notin @("http", "https")) {
+        Write-Host "[-] Invalid BiglyBTScheme '$RpcScheme' (expected http or https)." -ForegroundColor Red
+        exit 1
+    }
+    $RpcPort = [int]$Config.BiglyBTPort
+    if ($RpcPort -lt 1 -or $RpcPort -gt 65535) {
+        Write-Host "[-] Invalid BiglyBTPort '$RpcPort'." -ForegroundColor Red
+        exit 1
+    }
+    $RpcUrl = "${RpcScheme}://$($Config.BiglyBTIp):${RpcPort}/transmission/rpc"
+
+    # Pass credentials (and optional pinned CA cert) to curl.exe via stdin (-K -) so secrets never appear in argv/process logs
+    $EscUser = ConvertTo-CurlConfigEscaped "$($Config.BiglyBTUser)"
+    $EscPass = ConvertTo-CurlConfigEscaped "$($Config.BiglyBTPass)"
+    $CurlCfgLines = @("user = `"${EscUser}:${EscPass}`"")
+    if ($RpcScheme -eq "https") {
+        $CaCert = if ($Config.ContainsKey("BiglyBTCaCert")) { "$($Config.BiglyBTCaCert)".Trim() } else { "" }
+        if ($CaCert) {
+            if (-not (Test-Path -Path $CaCert -PathType Leaf)) {
+                Write-Host "[-] Configured BiglyBTCaCert '$CaCert' not found. Refusing insecure fallback." -ForegroundColor Red
+                exit 1
+            }
+            $CurlCfgLines += "cacert = `"$(ConvertTo-CurlConfigEscaped $CaCert)`""
+        } else {
+            $CurlCfgLines += "insecure"
+        }
+    }
+    $CurlCfg = ($CurlCfgLines -join "`n") + "`n"
 
     # Step 4a: Get Session ID
     $SessionId = $null
     try {
-        # Using native curl.exe to support -k (insecure) for self-signed HTTPS certs
-        $CurlOutput = curl.exe -k -s -i --connect-timeout 3 -u $AuthString $RpcUrl 2>&1
-        $SessionIdLine = $CurlOutput | Select-String "X-Transmission-Session-Id:\s*(.+?)\s*$"
-        
+        $CurlOutput = $CurlCfg | curl.exe -K - -s -i --connect-timeout 3 $RpcUrl 2>&1
+        $SessionIdLine = $CurlOutput | Select-String "X-Transmission-Session-Id:\s*(.+?)\s*$" | Select-Object -First 1
+
         if ($SessionIdLine) {
-            $SessionId = $SessionIdLine.Matches[0].Groups[1].Value.Trim()
+            $CandidateSession = $SessionIdLine.Matches[0].Groups[1].Value.Trim()
+            if ($CandidateSession -match '^[A-Za-z0-9+/=_-]+$') {
+                $SessionId = $CandidateSession
+            } else {
+                Write-Host "[-] Rejected malformed Transmission Session ID header." -ForegroundColor Red
+                exit 1
+            }
         } else {
             Write-Host "[-] Failed to retrieve Transmission Session ID. curl output:" -ForegroundColor Red
             $CurlOutput | Select-Object -First 5 | Write-Host -ForegroundColor DarkGray
@@ -139,19 +181,21 @@ if ($MappedPort) {
             "peer-port" = $MappedPort
         }
     } | ConvertTo-Json -Depth 5 -Compress
-    
+
     # Escape quotes for cmd/curl
     $JsonPayload = $JsonPayload -replace '"', '\"'
 
     try {
-        $ResponseOutput = curl.exe -k -s -w "%{http_code}" --connect-timeout 3 -u $AuthString -H "X-Transmission-Session-Id: $SessionId" -H "Content-Type: application/json" -H "Accept: application/json" -d "$JsonPayload" $RpcUrl
-        
-        if ($ResponseOutput -match "200$") {
+        $ResponseOutput = $CurlCfg | curl.exe -K - -s -w "%{http_code}" --connect-timeout 3 -H "X-Transmission-Session-Id: $SessionId" -H "Content-Type: application/json" -H "Accept: application/json" -d "$JsonPayload" $RpcUrl
+        $ResponseText = (($ResponseOutput | Out-String).Trim())
+
+        if ($ResponseText -match '"result"\s*:\s*"success"' -and $ResponseText -match "200$") {
             Write-Host "[+] Transmission RPC client updated successfully! Now listening on port $MappedPort." -ForegroundColor Green
-            Write-Host "    Response: $ResponseOutput" -ForegroundColor DarkGray
+            Write-Host "    Response: $ResponseText" -ForegroundColor DarkGray
         } else {
             Write-Host "[-] Transmission RPC error or unexpected status code." -ForegroundColor Red
-            Write-Host "    Output: $ResponseOutput" -ForegroundColor DarkGray
+            Write-Host "    Output: $ResponseText" -ForegroundColor DarkGray
+            exit 1
         }
     } catch {
         Write-Host "[-] Failed to send payload to Transmission RPC client: $_" -ForegroundColor Red

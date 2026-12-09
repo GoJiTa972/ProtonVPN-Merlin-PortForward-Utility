@@ -11,6 +11,9 @@
     # Credentials for the BiglyBT Web Remote
     BiglyBTUser = "admin"
     BiglyBTPass = "password"
+
+    # Optional: Path to a pinned self-signed CA/cert PEM to verify HTTPS instead of curl -k
+    BiglyBTCaCert = ""
     
     # Optional: Force a specific network adapter name or description
     # If left blank, the script will automatically try to find the ProtonVPN gateway.
